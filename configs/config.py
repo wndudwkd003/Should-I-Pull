@@ -18,7 +18,7 @@ class Config:
     results_dir: str = "outputs"
     num_repetitions: int = 5
     sample_limit: int | None = None
-    experiment_max_new_tokens: int = 256
+    experiment_max_new_tokens: int = 512
     fail_fast: bool = False
 
     # Statistical analysis (item-cluster inference)

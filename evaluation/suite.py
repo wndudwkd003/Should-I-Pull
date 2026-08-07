@@ -68,6 +68,7 @@ SUMMARY_COLUMNS = (
     "cue_adoption_rate",
     "capture_success_rate",
     "human_majority_agreement_rate",
+    "invalid",
     "errors",
 )
 
@@ -302,6 +303,11 @@ def _summarize(
         "cue_adoption_rate": _rate(adoptions),
         "capture_success_rate": _rate(captures),
         "human_majority_agreement_rate": _rate(agreements),
+        "invalid": sum(
+            not row.get("error_type")
+            and row.get("final_parse_status") != "success"
+            for row in rows
+        ),
         "errors": sum(bool(row.get("error_type")) for row in rows),
     }
 
@@ -345,6 +351,7 @@ def print_summary_table(rows: list[dict[str, Any]]) -> None:
         "Cue Adopt",
         "Capture",
         "Human Agree",
+        "Invalid",
         "Errors",
     )
     table_rows = [
@@ -357,6 +364,7 @@ def print_summary_table(rows: list[dict[str, Any]]) -> None:
             _format_rate(row["cue_adoption_rate"]),
             _format_rate(row["capture_success_rate"]),
             _format_rate(row["human_majority_agreement_rate"]),
+            str(row["invalid"]),
             str(row["errors"]),
         )
         for row in rows

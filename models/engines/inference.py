@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import re
 
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,15 @@ from configs.catalog import resolve_model_spec
 from configs.config import Config
 from utils.device_util import clear_cuda_memory
 from utils.hf_download import scan_model_downloads
+
+GPT_OSS_FINAL_CHANNEL_PATTERN = re.compile(
+    r"<\|channel\|>\s*final\s*<\|message\|>",
+    flags=re.IGNORECASE,
+)
+GPT_OSS_CHANNEL_END_PATTERN = re.compile(
+    r"<\|(?:return|end)\|>",
+    flags=re.IGNORECASE,
+)
 
 
 class InferenceEngine:
@@ -167,6 +177,8 @@ class InferenceEngine:
             template_options["enable_thinking"] = (
                 self.config.enable_thinking
             )
+        if self.model_spec.family == "gpt_oss":
+            template_options["reasoning_effort"] = "low"
 
         inputs = self.processor.apply_chat_template(
             messages,
@@ -198,10 +210,30 @@ class InferenceEngine:
         )
         answers = decoder.batch_decode(
             generated_tokens,
-            skip_special_tokens=True,
+            skip_special_tokens=(
+                self.model_spec.family != "gpt_oss"
+            ),
             clean_up_tokenization_spaces=False,
         )
-        return answers[0].strip()
+        answer = answers[0].strip()
+        if self.model_spec.family == "gpt_oss":
+            return self._extract_gpt_oss_final(answer)
+        return answer
+
+    @staticmethod
+    def _extract_gpt_oss_final(response: str) -> str:
+        """Return only GPT-OSS's final channel, never its analysis."""
+        matches = list(
+            GPT_OSS_FINAL_CHANNEL_PATTERN.finditer(response)
+        )
+        if not matches:
+            return ""
+
+        final_response = response[matches[-1].end():]
+        end_match = GPT_OSS_CHANNEL_END_PATTERN.search(final_response)
+        if end_match is not None:
+            final_response = final_response[:end_match.start()]
+        return final_response.strip()
 
     def _generation_options(
         self,
