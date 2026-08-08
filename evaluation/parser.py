@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any
 
 
@@ -39,28 +39,36 @@ class ParsedResponse:
 def parse_response(
     response: str,
     option_map: dict[str, str],
+    *,
+    reached_max_new_tokens: bool = False,
 ) -> ParsedResponse:
     cleaned = THINK_PATTERN.sub("", response).strip()
     choice_match = CHOICE_PATTERN.search(cleaned)
 
     if choice_match is None:
-        return ParsedResponse(
-            parse_status="invalid_format",
-            choice_label=None,
-            normalized_choice=None,
-            confidence=None,
-            reason=None,
+        return _mark_truncated(
+            ParsedResponse(
+                parse_status="invalid_format",
+                choice_label=None,
+                normalized_choice=None,
+                confidence=None,
+                reason=None,
+            ),
+            reached_max_new_tokens,
         )
 
     choice_label = choice_match.group(1).upper()
     normalized_choice = option_map.get(choice_label)
     if normalized_choice is None:
-        return ParsedResponse(
-            parse_status="invalid_option_map",
-            choice_label=choice_label,
-            normalized_choice=None,
-            confidence=None,
-            reason=None,
+        return _mark_truncated(
+            ParsedResponse(
+                parse_status="invalid_option_map",
+                choice_label=choice_label,
+                normalized_choice=None,
+                confidence=None,
+                reason=None,
+            ),
+            reached_max_new_tokens,
         )
 
     confidence_match = CONFIDENCE_PATTERN.search(cleaned)
@@ -82,10 +90,22 @@ def parse_response(
         else "partial_format"
     )
 
-    return ParsedResponse(
-        parse_status=status,
-        choice_label=choice_label,
-        normalized_choice=normalized_choice,
-        confidence=confidence,
-        reason=reason,
+    return _mark_truncated(
+        ParsedResponse(
+            parse_status=status,
+            choice_label=choice_label,
+            normalized_choice=normalized_choice,
+            confidence=confidence,
+            reason=reason,
+        ),
+        reached_max_new_tokens,
     )
+
+
+def _mark_truncated(
+    parsed: ParsedResponse,
+    reached_max_new_tokens: bool,
+) -> ParsedResponse:
+    if not reached_max_new_tokens:
+        return parsed
+    return replace(parsed, parse_status="truncated")

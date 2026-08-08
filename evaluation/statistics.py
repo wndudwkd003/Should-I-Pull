@@ -14,6 +14,7 @@ from typing import Any
 
 STATISTIC_COLUMNS = (
     "model",
+    "reasoning_mode",
     "comparison",
     "reference",
     "treatment",
@@ -46,6 +47,14 @@ def analyze_suite_statistics(
 ) -> list[dict[str, Any]]:
     rows = _read_results(combined_results_path)
     model = next((row.get("model") for row in rows if row.get("model")), None)
+    reasoning_mode = next(
+        (
+            row.get("reasoning_mode")
+            for row in rows
+            if row.get("reasoning_mode")
+        ),
+        None,
+    )
     tests = [
         _between_condition_test(
             rows,
@@ -100,6 +109,7 @@ def analyze_suite_statistics(
             {
                 **test,
                 "model": model,
+                "reasoning_mode": reasoning_mode,
                 "n_items": len(item_differences),
                 "repetitions_per_item": repetitions,
                 "reference_rate": _mean(reference_rates),

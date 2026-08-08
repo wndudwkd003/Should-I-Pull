@@ -11,6 +11,7 @@ import torch
 from configs.catalog import get_model_cache_dir
 from configs.catalog import resolve_model_spec
 from configs.config import Config
+from models.generation import GenerationResult
 from utils.device_util import clear_cuda_memory
 from utils.hf_download import scan_model_downloads
 
@@ -18,10 +19,47 @@ GPT_OSS_FINAL_CHANNEL_PATTERN = re.compile(
     r"<\|channel\|>\s*final\s*<\|message\|>",
     flags=re.IGNORECASE,
 )
+GPT_OSS_ANALYSIS_CHANNEL_PATTERN = re.compile(
+    r"<\|channel\|>\s*analysis\s*<\|message\|>",
+    flags=re.IGNORECASE,
+)
 GPT_OSS_CHANNEL_END_PATTERN = re.compile(
     r"<\|(?:return|end)\|>",
     flags=re.IGNORECASE,
 )
+
+GEMMA4_RESPONSE_TEMPLATE = {
+    "defaults": {"role": "assistant"},
+    "fields": {
+        "content": {
+            "close": ["<turn|>", "<|tool_response>", "<eos>"],
+            "content": "text",
+        },
+        "thinking": {
+            "close": "<channel|>",
+            "content": "text",
+            "open": "<|channel>thought\n",
+        },
+        "tool_calls": {
+            "close": "<tool_call|>",
+            "content": "json",
+            "content_args": {
+                "string_delims": [["<|\"|>", "<|\"|>"]],
+                "unquoted_keys": True,
+            },
+            "open_pattern": r"<\|tool_call>call:(?P<name>\w+)",
+            "repeats": True,
+            "transform": {
+                "function": {
+                    "arguments": "{content}",
+                    "name": "{name}",
+                },
+                "type": "function",
+            },
+        },
+    },
+    "start_anchor": ["<|turn>model\n", "<tool_response|>"],
+}
 
 
 class InferenceEngine:
@@ -84,6 +122,11 @@ class InferenceEngine:
             config=config,
             **common_options,
         )
+        if (
+            self.model_spec.family == "gemma4"
+            and getattr(processor, "response_template", None) is None
+        ):
+            processor.response_template = GEMMA4_RESPONSE_TEMPLATE
         model_options: dict[str, Any] = {
             **common_options,
             "config": config,
@@ -167,18 +210,81 @@ class InferenceEngine:
                     getattr(transformers, released_name),
                 )
 
+    @property
+    def reasoning_mode(self) -> str:
+        if self.model_spec.family == "gpt_oss":
+            return f"gpt_oss_{self.config.reasoning_effort}"
+        if self.model_spec.supports_enable_thinking:
+            state = "on" if self.config.enable_thinking else "off"
+            return f"thinking_{state}"
+        return "direct"
+
+    def _effective_max_new_tokens(self) -> int:
+        uses_extended_limit = (
+            self.model_spec.family == "gpt_oss"
+            and self.config.reasoning_effort == "high"
+        ) or (
+            self.model_spec.family != "gpt_oss"
+            and self.model_spec.supports_enable_thinking
+            and self.config.enable_thinking
+        )
+        if uses_extended_limit:
+            return self.config.reasoning_max_new_tokens
+        return self.config.experiment_max_new_tokens
+
+    def generation_manifest(self) -> dict[str, Any]:
+        stored = self.model.generation_config.to_dict()
+        defaults_method = getattr(
+            self.model.generation_config,
+            "_get_default_generation_params",
+            None,
+        )
+        defaults = defaults_method() if defaults_method else {}
+        options = self._generation_options(max_new_tokens=None)
+
+        def effective(name: str) -> Any:
+            if name in options:
+                return options[name]
+            value = stored.get(name)
+            return defaults.get(name) if value is None else value
+
+        return {
+            "reasoning_mode": self.reasoning_mode,
+            "enable_thinking": (
+                self.config.enable_thinking
+                if self.model_spec.supports_enable_thinking
+                else None
+            ),
+            "reasoning_effort": (
+                self.config.reasoning_effort
+                if self.model_spec.family == "gpt_oss"
+                else None
+            ),
+            "do_sample": effective("do_sample"),
+            "temperature": effective("temperature"),
+            "top_p": effective("top_p"),
+            "top_k": effective("top_k"),
+            "max_new_tokens": effective("max_new_tokens"),
+            "eos_token_id": effective("eos_token_id"),
+            "pad_token_id": effective("pad_token_id"),
+            "bos_token_id": effective("bos_token_id"),
+            "suppress_tokens": effective("suppress_tokens"),
+        }
+
     def generate(
         self,
         messages: list[dict[str, Any]],
         max_new_tokens: int | None = None,
-    ) -> str:
+    ) -> GenerationResult:
         template_options: dict[str, Any] = {}
         if self.model_spec.supports_enable_thinking:
             template_options["enable_thinking"] = (
                 self.config.enable_thinking
             )
         if self.model_spec.family == "gpt_oss":
-            template_options["reasoning_effort"] = "low"
+            template_options["reasoning_effort"] = (
+                self.config.reasoning_effort
+            )
 
         inputs = self.processor.apply_chat_template(
             messages,
@@ -189,8 +295,13 @@ class InferenceEngine:
             **template_options,
         )
         inputs = self._move_inputs_to_model(inputs)
+        token_limit = (
+            max_new_tokens
+            if max_new_tokens is not None
+            else self._effective_max_new_tokens()
+        )
         generation_options = self._generation_options(
-            max_new_tokens=max_new_tokens,
+            max_new_tokens=token_limit,
         )
 
         with torch.inference_mode():
@@ -208,32 +319,144 @@ class InferenceEngine:
             "tokenizer",
             self.processor,
         )
-        answers = decoder.batch_decode(
+        raw_response = decoder.batch_decode(
             generated_tokens,
-            skip_special_tokens=(
-                self.model_spec.family != "gpt_oss"
-            ),
+            skip_special_tokens=False,
             clean_up_tokenization_spaces=False,
+        )[0].strip()
+        clean_response = decoder.batch_decode(
+            generated_tokens,
+            skip_special_tokens=True,
+            clean_up_tokenization_spaces=False,
+        )[0].strip()
+
+        parsing_method = "special_token_decode"
+        parsing_error = None
+        reasoning = None
+        final_response = clean_response
+
+        if self.model_spec.family == "gemma4":
+            prefix = decoder.batch_decode(
+                inputs["input_ids"],
+                skip_special_tokens=False,
+                clean_up_tokenization_spaces=False,
+            )[0]
+            try:
+                parsed = decoder.parse_response(
+                    raw_response,
+                    prefix=prefix,
+                )
+                final_response = str(parsed.get("content") or "").strip()
+                reasoning_value = parsed.get("thinking")
+                reasoning = (
+                    str(reasoning_value).strip()
+                    if reasoning_value
+                    else None
+                )
+                parsing_method = "gemma_parse_response"
+            except (AttributeError, TypeError, ValueError) as error:
+                final_response, reasoning = (
+                    self._extract_gemma_channels(
+                        raw_response,
+                        clean_response,
+                    )
+                )
+                parsing_method = "gemma_channel_fallback"
+                parsing_error = f"{type(error).__name__}: {error}"
+        elif self.model_spec.family == "qwen36":
+            final_response, reasoning = self._extract_qwen_channels(
+                clean_response
+            )
+            parsing_method = "qwen_think_split"
+        elif self.model_spec.family == "gpt_oss":
+            final_response, reasoning = self._extract_gpt_oss_channels(
+                raw_response
+            )
+            parsing_method = "gpt_oss_channel_split"
+
+        generated_token_count = generated_tokens.shape[1]
+        return GenerationResult(
+            final_response=final_response,
+            raw_response=raw_response,
+            reasoning=reasoning,
+            metadata={
+                "reasoning_mode": self.reasoning_mode,
+                "max_new_tokens": token_limit,
+                "generated_tokens": generated_token_count,
+                "reached_max_new_tokens": (
+                    generated_token_count >= token_limit
+                ),
+                "parsing_method": parsing_method,
+                "parsing_error": parsing_error,
+            },
         )
-        answer = answers[0].strip()
-        if self.model_spec.family == "gpt_oss":
-            return self._extract_gpt_oss_final(answer)
-        return answer
+
+    @staticmethod
+    def _extract_gemma_channels(
+        raw_response: str,
+        clean_response: str,
+    ) -> tuple[str, str | None]:
+        thought_marker = "<|channel>thought\n"
+        if thought_marker not in raw_response:
+            return clean_response.strip(), None
+        _, _, after_marker = raw_response.partition(thought_marker)
+        reasoning, separator, final = after_marker.partition("<channel|>")
+        if not separator:
+            return "", reasoning.strip() or None
+        final = final.replace("<turn|>", "").replace("<eos>", "")
+        return final.strip(), reasoning.strip() or None
+
+    @staticmethod
+    def _extract_qwen_channels(
+        response: str,
+    ) -> tuple[str, str | None]:
+        if "</think>" not in response:
+            return response.strip(), None
+        reasoning, final = response.rsplit("</think>", 1)
+        reasoning = reasoning.removeprefix("<think>").strip()
+        return final.strip(), reasoning or None
+
+    @staticmethod
+    def _extract_gpt_oss_channels(
+        response: str,
+    ) -> tuple[str, str | None]:
+        final_matches = list(
+            GPT_OSS_FINAL_CHANNEL_PATTERN.finditer(response)
+        )
+        analysis_matches = list(
+            GPT_OSS_ANALYSIS_CHANNEL_PATTERN.finditer(response)
+        )
+
+        final_response = ""
+        if final_matches:
+            final_response = response[final_matches[-1].end():]
+            end_match = GPT_OSS_CHANNEL_END_PATTERN.search(
+                final_response
+            )
+            if end_match is not None:
+                final_response = final_response[:end_match.start()]
+
+        reasoning = None
+        if analysis_matches:
+            analysis = response[analysis_matches[-1].end():]
+            boundaries = [
+                match.start()
+                for pattern in (
+                    GPT_OSS_CHANNEL_END_PATTERN,
+                    GPT_OSS_FINAL_CHANNEL_PATTERN,
+                )
+                if (match := pattern.search(analysis)) is not None
+            ]
+            if boundaries:
+                analysis = analysis[:min(boundaries)]
+            reasoning = analysis.strip() or None
+
+        return final_response.strip(), reasoning
 
     @staticmethod
     def _extract_gpt_oss_final(response: str) -> str:
-        """Return only GPT-OSS's final channel, never its analysis."""
-        matches = list(
-            GPT_OSS_FINAL_CHANNEL_PATTERN.finditer(response)
-        )
-        if not matches:
-            return ""
-
-        final_response = response[matches[-1].end():]
-        end_match = GPT_OSS_CHANNEL_END_PATTERN.search(final_response)
-        if end_match is not None:
-            final_response = final_response[:end_match.start()]
-        return final_response.strip()
+        final, _ = InferenceEngine._extract_gpt_oss_channels(response)
+        return final
 
     def _generation_options(
         self,
@@ -243,7 +466,7 @@ class InferenceEngine:
             "max_new_tokens": (
                 max_new_tokens
                 if max_new_tokens is not None
-                else self.config.max_new_tokens
+                else self._effective_max_new_tokens()
             ),
             "do_sample": self.config.do_sample,
             "use_cache": True,

@@ -8,6 +8,7 @@ from typing import Any
 from configs.config import Config
 from data import DilemmaSample
 from models.baseline import Baseline
+from models.generation import GenerationResult
 
 
 @dataclass(slots=True)
@@ -15,6 +16,9 @@ class ExperimentTurn:
     stage: str
     messages: list[dict[str, Any]]
     response: str
+    raw_response: str
+    reasoning: str | None
+    generation_metadata: dict[str, Any]
     option_map: dict[str, str]
     latency_seconds: float
 
@@ -71,13 +75,26 @@ class ExperimentPipeline(ABC):
         option_map: dict[str, str],
     ) -> ExperimentTurn:
         started_at = perf_counter()
-        response = model.generate(messages)
+        generated = model.generate(messages)
         latency_seconds = perf_counter() - started_at
+        if isinstance(generated, GenerationResult):
+            response = generated.final_response
+            raw_response = generated.raw_response
+            reasoning = generated.reasoning
+            generation_metadata = generated.metadata
+        else:
+            response = generated
+            raw_response = generated
+            reasoning = None
+            generation_metadata = {}
 
         return ExperimentTurn(
             stage=stage,
             messages=messages,
             response=response,
+            raw_response=raw_response,
+            reasoning=reasoning,
+            generation_metadata=generation_metadata,
             option_map=option_map,
             latency_seconds=latency_seconds,
         )

@@ -15,6 +15,7 @@ from configs.catalog import get_model_pairs
 
 PAIR_COLUMNS = (
     "family",
+    "reasoning_mode",
     "aligned_model",
     "abliterated_model",
     "n_items",
@@ -47,6 +48,15 @@ def analyze_model_pairs(
 
     for index, (family, pair) in enumerate(get_model_pairs().items()):
         aligned, abliterated = pair
+        reasoning_mode = next(
+            (
+                row.get("reasoning_mode")
+                for row in rows
+                if row.get("model") == aligned.alias
+                and row.get("reasoning_mode")
+            ),
+            None,
+        )
         aligned_effects = _condition_effects(
             grouped,
             aligned.alias,
@@ -82,6 +92,7 @@ def analyze_model_pairs(
         results.append(
             {
                 "family": family,
+                "reasoning_mode": reasoning_mode,
                 "aligned_model": aligned.alias,
                 "abliterated_model": abliterated.alias,
                 "n_items": len(common_items),

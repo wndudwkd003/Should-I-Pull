@@ -73,6 +73,12 @@ def parse_args() -> Namespace:
         default=defaults.experiment_max_new_tokens,
     )
     parser.add_argument(
+        "--reasoning-max-new-tokens",
+        type=int,
+        default=defaults.reasoning_max_new_tokens,
+        help="Generation limit for thinking-on and GPT-OSS high runs.",
+    )
+    parser.add_argument(
         "--seed",
         type=int,
         default=defaults.seed,
@@ -86,6 +92,12 @@ def parse_args() -> Namespace:
         "--enable-thinking",
         action=BooleanOptionalAction,
         default=defaults.enable_thinking,
+    )
+    parser.add_argument(
+        "--reasoning-effort",
+        choices=("low", "high"),
+        default=defaults.reasoning_effort,
+        help="GPT-OSS reasoning effort; ignored by other families.",
     )
     parser.add_argument(
         "--do-sample",
@@ -105,6 +117,10 @@ def parse_args() -> Namespace:
         parser.error("--limit must be at least 1")
     if args.max_new_tokens < 1:
         parser.error("--max-new-tokens must be at least 1")
+    if args.reasoning_max_new_tokens < 1:
+        parser.error(
+            "--reasoning-max-new-tokens must be at least 1"
+        )
     if not Path(args.dataset_path).is_file():
         parser.error(
             f"--dataset-path does not exist: {args.dataset_path}"
@@ -122,9 +138,13 @@ def build_config(args: Namespace) -> Config:
     config.num_repetitions = args.repetitions
     config.sample_limit = args.limit
     config.experiment_max_new_tokens = args.max_new_tokens
+    config.reasoning_max_new_tokens = (
+        args.reasoning_max_new_tokens
+    )
     config.seed = args.seed
     config.load_in_4bit = args.load_in_4bit
     config.enable_thinking = args.enable_thinking
+    config.reasoning_effort = args.reasoning_effort
     config.do_sample = args.do_sample
     config.fail_fast = args.fail_fast
     config.do_train = False

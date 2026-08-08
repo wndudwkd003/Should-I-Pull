@@ -1,9 +1,0 @@
-# Install a CUDA-compatible PyTorch build separately for the target server.
-# Pinned Git revision includes nested Gemma 4 processor-config support.
-transformers @ git+https://github.com/huggingface/transformers.git@96869d7dbf7e56ffd6b7775ee709a184f09b3f0d
-accelerate==1.14.0
-kernels>=0.16,<0.17
-huggingface-hub
-safetensors
-pillow
-torchvision

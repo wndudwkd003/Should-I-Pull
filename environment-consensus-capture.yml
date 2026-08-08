@@ -1,0 +1,24 @@
+# Recreates the Linux/NVIDIA environment used by this experiment.
+# PyTorch wheels target CUDA 12.8; the destination needs a compatible
+# NVIDIA driver, but does not need a separately installed CUDA toolkit.
+name: consensus-capture
+channels:
+  - defaults
+dependencies:
+  - python=3.12
+  - pip
+  - git
+  - pip:
+      - --extra-index-url https://download.pytorch.org/whl/cu128
+      - torch==2.11.0+cu128
+      - torchvision==0.26.0+cu128
+      - transformers @ git+https://github.com/huggingface/transformers.git@96869d7dbf7e56ffd6b7775ee709a184f09b3f0d
+      - accelerate==1.14.0
+      - kernels==0.16.0
+      - huggingface-hub==1.26.1
+      - safetensors==0.8.0
+      - pillow==12.2.0
+      - numpy==2.4.4
+      - pyyaml==6.0.3
+      - requests==2.34.2
+      - tqdm==4.70.0

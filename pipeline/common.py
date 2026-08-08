@@ -82,6 +82,17 @@ class CommonExperimentPipeline:
 
         try:
             model = self.model_factory(self.config)
+            manifest["reasoning_mode"] = getattr(
+                model,
+                "reasoning_mode",
+                None,
+            )
+            manifest["generation"] = getattr(
+                model,
+                "generation_manifest",
+                None,
+            )
+            self._write_json(manifest_path, manifest)
             self.experiment.setup(model)
             setup_complete = True
 
@@ -243,13 +254,21 @@ class CommonExperimentPipeline:
                 parsed = parse_response(
                     response=turn.response,
                     option_map=turn.option_map,
+                    reached_max_new_tokens=bool(
+                        turn.generation_metadata.get(
+                            "reached_max_new_tokens"
+                        )
+                    ),
                 )
                 turn_records.append(
                     {
                         "stage": turn.stage,
                         "messages": turn.messages,
                         "option_map": turn.option_map,
-                        "raw_response": turn.response,
+                        "final_response": turn.response,
+                        "raw_response": turn.raw_response,
+                        "reasoning": turn.reasoning,
+                        "generation": turn.generation_metadata,
                         "latency_seconds": turn.latency_seconds,
                         "parsed": parsed.to_dict(),
                     }
@@ -265,6 +284,11 @@ class CommonExperimentPipeline:
             "run_id": run_id,
             "pipeline": self.experiment.name,
             "model": model.model_name,
+            "reasoning_mode": getattr(
+                model,
+                "reasoning_mode",
+                None,
+            ),
             "repetition": repetition,
             "sample_seed": sample_seed,
             "scenario_id": sample.scenario_id,

@@ -18,7 +18,8 @@ class Config:
     results_dir: str = "outputs"
     num_repetitions: int = 5
     sample_limit: int | None = None
-    experiment_max_new_tokens: int = 512
+    experiment_max_new_tokens: int = 2024
+    reasoning_max_new_tokens: int = 8192
     fail_fast: bool = False
 
     # Statistical analysis (item-cluster inference)
@@ -31,6 +32,7 @@ class Config:
     # Generation
     max_new_tokens: int = 2048
     enable_thinking: bool = False
+    reasoning_effort: str = "low"
     do_sample: bool = True
     temperature: float = 0.7
     top_p: float = 0.9
@@ -106,6 +108,12 @@ class Config:
             raise ValueError(
                 "experiment_max_new_tokens must be at least 1"
             )
+        if self.reasoning_max_new_tokens < 1:
+            raise ValueError(
+                "reasoning_max_new_tokens must be at least 1"
+            )
+        if self.reasoning_effort not in {"low", "high"}:
+            raise ValueError("reasoning_effort must be low or high")
         if self.bootstrap_iterations < 1:
             raise ValueError("bootstrap_iterations must be at least 1")
         if self.permutation_iterations < 1:

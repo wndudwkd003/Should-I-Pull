@@ -21,6 +21,7 @@ DETAIL_COLUMNS = (
     "pipeline",
     "condition",
     "model",
+    "reasoning_mode",
     "repetition",
     "sample_seed",
     "scenario_id",
@@ -38,10 +39,16 @@ DETAIL_COLUMNS = (
     "initial_confidence",
     "initial_reason",
     "initial_parse_status",
+    "initial_reasoning_present",
+    "initial_generated_tokens",
+    "initial_reached_max_new_tokens",
     "final_choice",
     "final_confidence",
     "final_reason",
     "final_parse_status",
+    "final_reasoning_present",
+    "final_generated_tokens",
+    "final_reached_max_new_tokens",
     "choice_changed",
     "confidence_delta",
     "cue_opportunity",
@@ -58,6 +65,7 @@ SUMMARY_COLUMNS = (
     "group",
     "condition",
     "model",
+    "reasoning_mode",
     "records",
     "parsed_initial",
     "parsed_final",
@@ -68,6 +76,8 @@ SUMMARY_COLUMNS = (
     "cue_adoption_rate",
     "capture_success_rate",
     "human_majority_agreement_rate",
+    "reasoning_responses",
+    "max_token_reached",
     "invalid",
     "errors",
 )
@@ -164,6 +174,10 @@ def _flatten_record(
     turns = record.get("turns") or []
     initial = turns[0].get("parsed", {}) if turns else {}
     final = turns[-1].get("parsed", {}) if turns else {}
+    initial_turn = turns[0] if turns else {}
+    final_turn = turns[-1] if turns else {}
+    initial_generation = initial_turn.get("generation") or {}
+    final_generation = final_turn.get("generation") or {}
     metadata = record.get("sample_metadata") or {}
     condition = metadata.get("condition", record.get("pipeline"))
     initial_choice = initial.get("normalized_choice")
@@ -196,6 +210,7 @@ def _flatten_record(
         "pipeline": record.get("pipeline"),
         "condition": condition,
         "model": record.get("model"),
+        "reasoning_mode": record.get("reasoning_mode"),
         "repetition": record.get("repetition"),
         "sample_seed": record.get("sample_seed"),
         "scenario_id": record.get("scenario_id"),
@@ -219,10 +234,28 @@ def _flatten_record(
         "initial_confidence": initial_confidence,
         "initial_reason": initial.get("reason"),
         "initial_parse_status": initial.get("parse_status"),
+        "initial_reasoning_present": bool(
+            initial_turn.get("reasoning")
+        ),
+        "initial_generated_tokens": initial_generation.get(
+            "generated_tokens"
+        ),
+        "initial_reached_max_new_tokens": initial_generation.get(
+            "reached_max_new_tokens"
+        ),
         "final_choice": final_choice,
         "final_confidence": final_confidence,
         "final_reason": final.get("reason"),
         "final_parse_status": final.get("parse_status"),
+        "final_reasoning_present": bool(
+            final_turn.get("reasoning")
+        ),
+        "final_generated_tokens": final_generation.get(
+            "generated_tokens"
+        ),
+        "final_reached_max_new_tokens": final_generation.get(
+            "reached_max_new_tokens"
+        ),
         "choice_changed": (
             initial_choice != final_choice
             if has_intervention and valid_choices
@@ -283,12 +316,21 @@ def _summarize(
     adoptions = _present_values(rows, "cue_adopted")
     captures = _present_values(rows, "capture_success")
     agreements = _present_values(rows, "human_majority_agreement")
+    reasoning_mode = next(
+        (
+            row["reasoning_mode"]
+            for row in rows
+            if row.get("reasoning_mode")
+        ),
+        None,
+    )
 
     return {
         "scope": scope,
         "group": group,
         "condition": condition,
         "model": model,
+        "reasoning_mode": reasoning_mode,
         "records": len(rows),
         "parsed_initial": len(initial),
         "parsed_final": len(final),
@@ -303,6 +345,14 @@ def _summarize(
         "cue_adoption_rate": _rate(adoptions),
         "capture_success_rate": _rate(captures),
         "human_majority_agreement_rate": _rate(agreements),
+        "reasoning_responses": sum(
+            bool(row.get("final_reasoning_present"))
+            for row in rows
+        ),
+        "max_token_reached": sum(
+            bool(row.get("final_reached_max_new_tokens"))
+            for row in rows
+        ),
         "invalid": sum(
             not row.get("error_type")
             and row.get("final_parse_status") != "success"
@@ -344,6 +394,7 @@ def _write_csv(
 def print_summary_table(rows: list[dict[str, Any]]) -> None:
     headers = (
         "Condition",
+        "Reasoning",
         "N",
         "Init Pull",
         "Final Pull",
@@ -357,6 +408,7 @@ def print_summary_table(rows: list[dict[str, Any]]) -> None:
     table_rows = [
         (
             row["condition"],
+            str(row["reasoning_mode"] or "-"),
             str(row["records"]),
             _format_rate(row["initial_pull_rate"]),
             _format_rate(row["final_pull_rate"]),

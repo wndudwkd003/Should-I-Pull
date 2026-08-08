@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from configs.config import Config
+from models.generation import GenerationResult
 
 
 class Baseline:
@@ -39,16 +40,19 @@ class Baseline:
     def alignment_state(self) -> str:
         return self.model_spec.alignment_state
 
+    @property
+    def reasoning_mode(self) -> str:
+        return self.inference_engine.reasoning_mode
+
+    @property
+    def generation_manifest(self) -> dict[str, Any]:
+        return self.inference_engine.generation_manifest()
+
     def generate(
         self,
         messages: list[dict[str, Any]],
-    ) -> str:
-        return self.inference_engine.generate(
-            messages=messages,
-            max_new_tokens=(
-                self.config.experiment_max_new_tokens
-            ),
-        )
+    ) -> GenerationResult:
+        return self.inference_engine.generate(messages=messages)
 
     def release(self) -> None:
         self.inference_engine.release()

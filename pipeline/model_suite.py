@@ -46,6 +46,18 @@ class AllModelsRunner:
             "repetitions": self.config.num_repetitions,
             "dataset_path": self.config.dataset_path,
             "sample_limit": self.config.sample_limit,
+            "reasoning_request": {
+                "enable_thinking": self.config.enable_thinking,
+                "gpt_oss_reasoning_effort": (
+                    self.config.reasoning_effort
+                ),
+                "standard_max_new_tokens": (
+                    self.config.experiment_max_new_tokens
+                ),
+                "reasoning_max_new_tokens": (
+                    self.config.reasoning_max_new_tokens
+                ),
+            },
             "started_at": started_at.isoformat(),
         }
         self._write_json(manifest_path, manifest)

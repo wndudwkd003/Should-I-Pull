@@ -143,7 +143,8 @@ def check_generation(
         )
         model = Baseline(config)
         try:
-            answer = model.generate(messages)
+            generated = model.generate(messages)
+            answer = generated.final_response
             print(f"[Output] {answer}")
             if "MODEL_CHECK_OK" in answer:
                 passed += 1

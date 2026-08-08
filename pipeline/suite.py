@@ -56,12 +56,21 @@ class AllConditionsRunner:
             "sample_limit": self.config.sample_limit,
             "repetitions": self.config.num_repetitions,
             "seed": self.config.seed,
+            "reasoning_request": {
+                "enable_thinking": self.config.enable_thinking,
+                "gpt_oss_reasoning_effort": (
+                    self.config.reasoning_effort
+                ),
+            },
             "generation": {
                 "do_sample": self.config.do_sample,
                 "temperature": self.config.temperature,
                 "top_p": self.config.top_p,
-                "max_new_tokens": (
+                "standard_max_new_tokens": (
                     self.config.experiment_max_new_tokens
+                ),
+                "reasoning_max_new_tokens": (
+                    self.config.reasoning_max_new_tokens
                 ),
             },
             "statistics": {
@@ -88,6 +97,19 @@ class AllConditionsRunner:
         shared_model: Baseline | None = None
         try:
             shared_model = Baseline(self.config)
+            manifest["reasoning_mode"] = getattr(
+                shared_model,
+                "reasoning_mode",
+                None,
+            )
+            effective_generation = getattr(
+                shared_model,
+                "generation_manifest",
+                None,
+            )
+            if effective_generation is not None:
+                manifest["generation"] = effective_generation
+            self._write_json(manifest_path, manifest)
             reusable_model = _ReusableModel(shared_model)
             for index, pipeline_name in enumerate(
                 available_pipelines(),
