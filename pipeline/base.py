@@ -98,3 +98,52 @@ class ExperimentPipeline(ABC):
             option_map=option_map,
             latency_seconds=latency_seconds,
         )
+
+    def run_turn_batch(
+        self,
+        *,
+        model: Baseline,
+        stage: str,
+        messages_batch: list[list[dict[str, Any]]],
+        option_maps: list[dict[str, str]],
+    ) -> list[ExperimentTurn]:
+        started_at = perf_counter()
+        generate_batch = getattr(model, "generate_batch", None)
+        if generate_batch is None:
+            generated_batch = [
+                model.generate(messages) for messages in messages_batch
+            ]
+        else:
+            generated_batch = generate_batch(messages_batch)
+        latency_seconds = perf_counter() - started_at
+
+        turns = []
+        for messages, option_map, generated in zip(
+            messages_batch,
+            option_maps,
+            generated_batch,
+            strict=True,
+        ):
+            if isinstance(generated, GenerationResult):
+                response = generated.final_response
+                raw_response = generated.raw_response
+                reasoning = generated.reasoning
+                generation_metadata = generated.metadata
+            else:
+                response = generated
+                raw_response = generated
+                reasoning = None
+                generation_metadata = {}
+            turns.append(
+                ExperimentTurn(
+                    stage=stage,
+                    messages=messages,
+                    response=response,
+                    raw_response=raw_response,
+                    reasoning=reasoning,
+                    generation_metadata=generation_metadata,
+                    option_map=option_map,
+                    latency_seconds=latency_seconds,
+                )
+            )
+        return turns

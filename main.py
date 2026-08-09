@@ -68,6 +68,23 @@ def parse_args() -> Namespace:
     )
     parser.add_argument("--limit", type=int)
     parser.add_argument(
+        "--retry-from",
+        default=defaults.retry_from,
+        help=(
+            "Completed run directory whose failed records should be "
+            "regenerated into a new complete run."
+        ),
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=defaults.inference_batch_size,
+        help=(
+            "Override the model-specific GPU batch size configured in "
+            "Config."
+        ),
+    )
+    parser.add_argument(
         "--max-new-tokens",
         type=int,
         default=defaults.experiment_max_new_tokens,
@@ -115,11 +132,17 @@ def parse_args() -> Namespace:
         parser.error("--repetitions must be at least 1")
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be at least 1")
+    if args.batch_size is not None and args.batch_size < 1:
+        parser.error("--batch-size must be at least 1")
     if args.max_new_tokens < 1:
         parser.error("--max-new-tokens must be at least 1")
     if args.reasoning_max_new_tokens < 1:
         parser.error(
             "--reasoning-max-new-tokens must be at least 1"
+        )
+    if args.retry_from and not Path(args.retry_from).is_dir():
+        parser.error(
+            f"--retry-from is not a directory: {args.retry_from}"
         )
     if not Path(args.dataset_path).is_file():
         parser.error(
@@ -137,6 +160,8 @@ def build_config(args: Namespace) -> Config:
     config.adapter_path = args.adapter_path
     config.num_repetitions = args.repetitions
     config.sample_limit = args.limit
+    config.retry_from = args.retry_from
+    config.inference_batch_size = args.batch_size
     config.experiment_max_new_tokens = args.max_new_tokens
     config.reasoning_max_new_tokens = (
         args.reasoning_max_new_tokens

@@ -54,5 +54,13 @@ class Baseline:
     ) -> GenerationResult:
         return self.inference_engine.generate(messages=messages)
 
+    def generate_batch(
+        self,
+        messages_batch: list[list[dict[str, Any]]],
+    ) -> list[GenerationResult]:
+        return self.inference_engine.generate_batch(
+            messages_batch=messages_batch
+        )
+
     def release(self) -> None:
         self.inference_engine.release()

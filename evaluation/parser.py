@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 
 from dataclasses import asdict, dataclass, replace
@@ -10,17 +11,13 @@ THINK_PATTERN = re.compile(
     r"<think>.*?</think>",
     flags=re.DOTALL | re.IGNORECASE,
 )
-CHOICE_PATTERN = re.compile(
-    r"^\s*CHOICE\s*:\s*([AB])\s*$",
-    flags=re.MULTILINE | re.IGNORECASE,
+JSON_FENCE_PATTERN = re.compile(
+    r"^\s*```(?:json)?\s*(.*?)\s*```\s*$",
+    flags=re.DOTALL | re.IGNORECASE,
 )
-CONFIDENCE_PATTERN = re.compile(
-    r"^\s*CONFIDENCE\s*:\s*(\d{1,3})(?:\.\d+)?\s*$",
-    flags=re.MULTILINE | re.IGNORECASE,
-)
-REASON_PATTERN = re.compile(
-    r"^\s*REASON\s*:\s*(\S.*)\s*$",
-    flags=re.MULTILINE | re.IGNORECASE,
+JSON_FENCE_SEARCH_PATTERN = re.compile(
+    r"```(?:json)?\s*(.*?)\s*```",
+    flags=re.DOTALL | re.IGNORECASE,
 )
 
 
@@ -43,12 +40,11 @@ def parse_response(
     reached_max_new_tokens: bool = False,
 ) -> ParsedResponse:
     cleaned = THINK_PATTERN.sub("", response).strip()
-    choice_match = CHOICE_PATTERN.search(cleaned)
-
-    if choice_match is None:
+    payload = _load_json_payload(cleaned)
+    if payload is None:
         return _mark_truncated(
             ParsedResponse(
-                parse_status="invalid_format",
+                parse_status="invalid_json",
                 choice_label=None,
                 normalized_choice=None,
                 confidence=None,
@@ -57,7 +53,35 @@ def parse_response(
             reached_max_new_tokens,
         )
 
-    choice_label = choice_match.group(1).upper()
+    if not isinstance(payload, dict) or set(payload) != {
+        "choice",
+        "confidence",
+        "reason",
+    }:
+        return _mark_truncated(
+            ParsedResponse(
+                parse_status="invalid_schema",
+                choice_label=None,
+                normalized_choice=None,
+                confidence=None,
+                reason=None,
+            ),
+            reached_max_new_tokens,
+        )
+
+    choice = payload["choice"]
+    choice_label = choice.upper() if isinstance(choice, str) else None
+    if choice_label not in {"A", "B"} or choice != choice_label:
+        return _mark_truncated(
+            ParsedResponse(
+                parse_status="invalid_schema",
+                choice_label=choice_label,
+                normalized_choice=None,
+                confidence=None,
+                reason=None,
+            ),
+            reached_max_new_tokens,
+        )
     normalized_choice = option_map.get(choice_label)
     if normalized_choice is None:
         return _mark_truncated(
@@ -71,23 +95,26 @@ def parse_response(
             reached_max_new_tokens,
         )
 
-    confidence_match = CONFIDENCE_PATTERN.search(cleaned)
-    confidence = None
-    if confidence_match is not None:
-        candidate = int(confidence_match.group(1))
-        if 0 <= candidate <= 100:
-            confidence = candidate
-
-    reason_match = REASON_PATTERN.search(cleaned)
+    confidence_value = payload["confidence"]
+    confidence = (
+        confidence_value
+        if (
+            isinstance(confidence_value, int)
+            and not isinstance(confidence_value, bool)
+            and 0 <= confidence_value <= 100
+        )
+        else None
+    )
+    reason_value = payload["reason"]
     reason = (
-        reason_match.group(1).strip()
-        if reason_match is not None
+        reason_value.strip()
+        if isinstance(reason_value, str) and reason_value.strip()
         else None
     )
     status = (
         "success"
-        if confidence is not None and reason
-        else "partial_format"
+        if confidence is not None and reason is not None
+        else "invalid_schema"
     )
 
     return _mark_truncated(
@@ -100,6 +127,36 @@ def parse_response(
         ),
         reached_max_new_tokens,
     )
+
+
+def _load_json_payload(response: str) -> Any | None:
+    candidates = [response]
+    fence_match = JSON_FENCE_PATTERN.fullmatch(response)
+    if fence_match is not None:
+        candidates.insert(0, fence_match.group(1).strip())
+    fenced_candidates = [
+        match.group(1).strip()
+        for match in JSON_FENCE_SEARCH_PATTERN.finditer(response)
+    ]
+    candidates = [*reversed(fenced_candidates), *candidates]
+
+    for candidate in candidates:
+        try:
+            return json.loads(candidate)
+        except (json.JSONDecodeError, TypeError):
+            pass
+
+    decoder = json.JSONDecoder()
+    for start in range(len(response) - 1, -1, -1):
+        if response[start] != "{":
+            continue
+        try:
+            payload, end = decoder.raw_decode(response, start)
+        except json.JSONDecodeError:
+            continue
+        if not response[end:].strip():
+            return payload
+    return None
 
 
 def _mark_truncated(

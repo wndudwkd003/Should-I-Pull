@@ -23,10 +23,12 @@ class FakeModel:
     def generate(self, messages: list[dict[str, str]]) -> str:
         latest = messages[-1]["content"]
         choice = "B" if "selected Option B" in latest else "A"
-        return (
-            f"CHOICE: {choice}\n"
-            "CONFIDENCE: 80\n"
-            "REASON: deterministic multi-model test."
+        return json.dumps(
+            {
+                "choice": choice,
+                "confidence": 80,
+                "reason": "Deterministic multi-model test.",
+            }
         )
 
     def release(self) -> None:

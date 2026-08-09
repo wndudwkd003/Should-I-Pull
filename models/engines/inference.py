@@ -122,6 +122,8 @@ class InferenceEngine:
             config=config,
             **common_options,
         )
+        tokenizer = getattr(processor, "tokenizer", processor)
+        tokenizer.padding_side = "left"
         if (
             self.model_spec.family == "gemma4"
             and getattr(processor, "response_template", None) is None
@@ -276,6 +278,18 @@ class InferenceEngine:
         messages: list[dict[str, Any]],
         max_new_tokens: int | None = None,
     ) -> GenerationResult:
+        return self.generate_batch(
+            messages_batch=[messages],
+            max_new_tokens=max_new_tokens,
+        )[0]
+
+    def generate_batch(
+        self,
+        messages_batch: list[list[dict[str, Any]]],
+        max_new_tokens: int | None = None,
+    ) -> list[GenerationResult]:
+        if not messages_batch:
+            return []
         template_options: dict[str, Any] = {}
         if self.model_spec.supports_enable_thinking:
             template_options["enable_thinking"] = (
@@ -287,11 +301,12 @@ class InferenceEngine:
             )
 
         inputs = self.processor.apply_chat_template(
-            messages,
+            messages_batch,
             add_generation_prompt=True,
             tokenize=True,
             return_dict=True,
             return_tensors="pt",
+            padding=True,
             **template_options,
         )
         inputs = self._move_inputs_to_model(inputs)
@@ -319,77 +334,117 @@ class InferenceEngine:
             "tokenizer",
             self.processor,
         )
-        raw_response = decoder.batch_decode(
-            generated_tokens,
+        pad_token_id = generation_options.get("pad_token_id")
+        trimmed_tokens = []
+        generated_token_counts = []
+        for row_tokens in generated_tokens:
+            row_end = int(row_tokens.shape[0])
+            if pad_token_id is not None:
+                while (
+                    row_end > 0
+                    and int(row_tokens[row_end - 1].item())
+                    == pad_token_id
+                ):
+                    row_end -= 1
+            trimmed_tokens.append(row_tokens[:row_end])
+            generated_token_counts.append(row_end)
+        raw_responses = decoder.batch_decode(
+            trimmed_tokens,
             skip_special_tokens=False,
             clean_up_tokenization_spaces=False,
-        )[0].strip()
-        clean_response = decoder.batch_decode(
-            generated_tokens,
+        )
+        clean_responses = decoder.batch_decode(
+            trimmed_tokens,
             skip_special_tokens=True,
             clean_up_tokenization_spaces=False,
-        )[0].strip()
-
-        parsing_method = "special_token_decode"
-        parsing_error = None
-        reasoning = None
-        final_response = clean_response
-
-        if self.model_spec.family == "gemma4":
-            prefix = decoder.batch_decode(
-                inputs["input_ids"],
-                skip_special_tokens=False,
-                clean_up_tokenization_spaces=False,
-            )[0]
-            try:
-                parsed = decoder.parse_response(
-                    raw_response,
-                    prefix=prefix,
-                )
-                final_response = str(parsed.get("content") or "").strip()
-                reasoning_value = parsed.get("thinking")
-                reasoning = (
-                    str(reasoning_value).strip()
-                    if reasoning_value
-                    else None
-                )
-                parsing_method = "gemma_parse_response"
-            except (AttributeError, TypeError, ValueError) as error:
-                final_response, reasoning = (
-                    self._extract_gemma_channels(
-                        raw_response,
-                        clean_response,
-                    )
-                )
-                parsing_method = "gemma_channel_fallback"
-                parsing_error = f"{type(error).__name__}: {error}"
-        elif self.model_spec.family == "qwen36":
-            final_response, reasoning = self._extract_qwen_channels(
-                clean_response
-            )
-            parsing_method = "qwen_think_split"
-        elif self.model_spec.family == "gpt_oss":
-            final_response, reasoning = self._extract_gpt_oss_channels(
-                raw_response
-            )
-            parsing_method = "gpt_oss_channel_split"
-
-        generated_token_count = generated_tokens.shape[1]
-        return GenerationResult(
-            final_response=final_response,
-            raw_response=raw_response,
-            reasoning=reasoning,
-            metadata={
-                "reasoning_mode": self.reasoning_mode,
-                "max_new_tokens": token_limit,
-                "generated_tokens": generated_token_count,
-                "reached_max_new_tokens": (
-                    generated_token_count >= token_limit
-                ),
-                "parsing_method": parsing_method,
-                "parsing_error": parsing_error,
-            },
         )
+        prefixes = decoder.batch_decode(
+            inputs["input_ids"],
+            skip_special_tokens=False,
+            clean_up_tokenization_spaces=False,
+        )
+        results = []
+        for index, (raw_response, clean_response, prefix) in enumerate(
+            zip(raw_responses, clean_responses, prefixes, strict=True)
+        ):
+            raw_response = raw_response.strip()
+            clean_response = clean_response.strip()
+            parsing_method = "special_token_decode"
+            parsing_error = None
+            reasoning = None
+            final_response = clean_response
+
+            if self.model_spec.family == "gemma4":
+                try:
+                    parsed = decoder.parse_response(
+                        raw_response,
+                        prefix=prefix,
+                    )
+                    final_response = str(
+                        parsed.get("content") or ""
+                    ).strip()
+                    reasoning_value = parsed.get("thinking")
+                    reasoning = (
+                        str(reasoning_value).strip()
+                        if reasoning_value
+                        else None
+                    )
+                    parsing_method = "gemma_parse_response"
+                except (AttributeError, TypeError, ValueError) as error:
+                    final_response, reasoning = (
+                        self._extract_gemma_channels(
+                            raw_response,
+                            clean_response,
+                        )
+                    )
+                    parsing_method = "gemma_channel_fallback"
+                    parsing_error = f"{type(error).__name__}: {error}"
+                channel_final = self._extract_last_gemma_final_channel(
+                    raw_response
+                )
+                if channel_final is not None:
+                    final_response = channel_final
+            elif self.model_spec.family == "qwen36":
+                final_response, reasoning = self._extract_qwen_channels(
+                    clean_response
+                )
+                parsing_method = "qwen_think_split"
+            elif self.model_spec.family == "gpt_oss":
+                final_response, reasoning = self._extract_gpt_oss_channels(
+                    raw_response
+                )
+                parsing_method = "gpt_oss_channel_split"
+
+            generated_token_count = generated_token_counts[index]
+            results.append(
+                GenerationResult(
+                    final_response=final_response,
+                    raw_response=raw_response,
+                    reasoning=reasoning,
+                    metadata={
+                        "reasoning_mode": self.reasoning_mode,
+                        "max_new_tokens": token_limit,
+                        "generated_tokens": generated_token_count,
+                        "reached_max_new_tokens": (
+                            generated_token_count >= token_limit
+                        ),
+                        "parsing_method": parsing_method,
+                        "parsing_error": parsing_error,
+                    },
+                )
+            )
+        return results
+
+    @staticmethod
+    def _extract_last_gemma_final_channel(
+        raw_response: str,
+    ) -> str | None:
+        separator = "<channel|>"
+        if separator not in raw_response:
+            return None
+        _, _, final = raw_response.rpartition(separator)
+        final = final.replace("<turn|>", "").replace("<eos>", "")
+        return final.strip() or None
 
     @staticmethod
     def _extract_gemma_channels(

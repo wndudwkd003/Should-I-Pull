@@ -44,6 +44,39 @@ class CommonExperimentPipeline:
             samples = list(dataset)
 
         model_spec = resolve_model_spec(self.config.model_name)
+        source_records: list[dict[str, Any]] | None = None
+        retry_keys: set[tuple[int, int]] | None = None
+        if self.config.retry_from:
+            source_records = self._load_retry_source_records(
+                retry_root=Path(self.config.retry_from),
+                model_alias=model_spec.alias,
+                pipeline_name=self.experiment.name,
+            )
+            expected_keys = {
+                (repetition, sample.scenario_id)
+                for repetition in range(self.config.num_repetitions)
+                for sample in samples
+            }
+            source_keys = {
+                self._record_key(record) for record in source_records
+            }
+            if (
+                source_keys != expected_keys
+                or len(source_records) != len(expected_keys)
+            ):
+                missing = sorted(expected_keys - source_keys)
+                extra = sorted(source_keys - expected_keys)
+                raise ValueError(
+                    "Retry source is not a complete matching condition "
+                    f"run: model={model_spec.alias}, "
+                    f"pipeline={self.experiment.name}, "
+                    f"missing={missing[:10]}, extra={extra[:10]}"
+                )
+            retry_keys = {
+                self._record_key(record)
+                for record in source_records
+                if self._record_needs_retry(record)
+            }
         output_root = (
             Path(self.config.results_dir)
             / self.experiment.name
@@ -55,10 +88,14 @@ class CommonExperimentPipeline:
         )
         self.config.run_dir = run_dir
         results_path = run_dir / "responses.jsonl"
+        attempts_path = run_dir / "retry_attempts.jsonl"
         summary_path = run_dir / "summary.json"
         manifest_path = run_dir / "manifest.json"
         run_id = run_dir.name
         started_at = datetime.now(timezone.utc)
+        inference_batch_size = (
+            self.config.effective_inference_batch_size(model_spec.alias)
+        )
         manifest = {
             "run_id": run_id,
             "status": "running",
@@ -69,6 +106,14 @@ class CommonExperimentPipeline:
             "dataset_path": str(Path(self.config.dataset_path)),
             "dataset_size": len(samples),
             "repetitions": self.config.num_repetitions,
+            "inference_batch_size": inference_batch_size,
+            "retry_from": self.config.retry_from or None,
+            "source_records": (
+                len(source_records) if source_records is not None else None
+            ),
+            "records_selected_for_retry": (
+                len(retry_keys) if retry_keys is not None else None
+            ),
             "seed": self.config.seed,
             "started_at": started_at.isoformat(),
         }
@@ -96,42 +141,61 @@ class CommonExperimentPipeline:
             self.experiment.setup(model)
             setup_complete = True
 
-            with results_path.open(
+            write_path = attempts_path if source_records is not None else results_path
+            with write_path.open(
                 "a",
                 encoding="utf-8",
             ) as results_file:
-                total = len(samples) * self.config.num_repetitions
+                total = (
+                    len(retry_keys)
+                    if retry_keys is not None
+                    else len(samples) * self.config.num_repetitions
+                )
                 completed = 0
 
                 for repetition in range(self.config.num_repetitions):
-                    for sample in samples:
-                        record = self._run_sample(
+                    batch_size = inference_batch_size
+                    repetition_samples = [
+                        sample
+                        for sample in samples
+                        if (
+                            retry_keys is None
+                            or (repetition, sample.scenario_id) in retry_keys
+                        )
+                    ]
+                    for batch_start in range(
+                        0, len(repetition_samples), batch_size
+                    ):
+                        sample_batch = repetition_samples[
+                            batch_start : batch_start + batch_size
+                        ]
+                        batch_records = self._run_batch(
                             model=model,
-                            sample=sample,
+                            samples=sample_batch,
                             repetition=repetition,
                             run_id=run_id,
                         )
-                        records.append(record)
-                        results_file.write(
-                            json.dumps(
-                                record,
-                                ensure_ascii=False,
-                            )
-                            + "\n"
-                        )
-                        results_file.flush()
-                        completed += 1
-                        print(
-                            f"[Experiment] {completed}/{total} "
-                            f"scenario={sample.scenario_id} "
-                            f"status={record['final_parse_status']}"
-                        )
-
-                        if (
-                            record["error"] is not None
-                            and self.config.fail_fast
+                        for sample, record in zip(
+                            sample_batch, batch_records, strict=True
                         ):
-                            stop_requested = True
+                            records.append(record)
+                            results_file.write(
+                                json.dumps(record, ensure_ascii=False) + "\n"
+                            )
+                            results_file.flush()
+                            completed += 1
+                            print(
+                                f"[Experiment] {completed}/{total} "
+                                f"scenario={sample.scenario_id} "
+                                f"status={record['final_parse_status']}"
+                            )
+                            if (
+                                record["error"] is not None
+                                and self.config.fail_fast
+                            ):
+                                stop_requested = True
+                                break
+                        if stop_requested:
                             break
 
                     if stop_requested:
@@ -169,6 +233,21 @@ class CommonExperimentPipeline:
                         }
                     )
 
+        retry_attempt_count = len(records)
+        if source_records is not None:
+            replacements = {
+                self._record_key(record): record for record in records
+            }
+            records = [
+                replacements.get(self._record_key(record), record)
+                for record in source_records
+            ]
+            with results_path.open("w", encoding="utf-8") as results_file:
+                for record in records:
+                    results_file.write(
+                        json.dumps(record, ensure_ascii=False) + "\n"
+                    )
+
         summary = build_summary(records)
         summary.update(
             {
@@ -176,6 +255,12 @@ class CommonExperimentPipeline:
                 "pipeline": self.experiment.name,
                 "model_alias": model_spec.alias,
                 "lifecycle_errors": lifecycle_errors,
+                "retry_from": self.config.retry_from or None,
+                "retry_attempts": retry_attempt_count,
+                "remaining_failed_records": sum(
+                    self._record_needs_retry(record)
+                    for record in records
+                ),
             }
         )
         self._write_json(summary_path, summary)
@@ -189,6 +274,11 @@ class CommonExperimentPipeline:
                     else "completed"
                 ),
                 "records_written": len(records),
+                "retry_attempts": retry_attempt_count,
+                "remaining_failed_records": sum(
+                    self._record_needs_retry(record)
+                    for record in records
+                ),
                 "completed_at": completed_at.isoformat(),
                 "duration_seconds": (
                     completed_at - started_at
@@ -208,6 +298,130 @@ class CommonExperimentPipeline:
 
         print(f"[Experiment] Results: {run_dir}")
         return run_dir
+
+    @staticmethod
+    def _record_key(record: dict[str, Any]) -> tuple[int, int]:
+        return int(record["repetition"]), int(record["scenario_id"])
+
+    @staticmethod
+    def _record_needs_retry(record: dict[str, Any]) -> bool:
+        if record.get("error") is not None:
+            return True
+        turns = record.get("turns") or []
+        if not turns:
+            return True
+        return any(
+            (turn.get("parsed") or {}).get("parse_status") != "success"
+            for turn in turns
+        )
+
+    @classmethod
+    def _load_retry_source_records(
+        cls,
+        *,
+        retry_root: Path,
+        model_alias: str,
+        pipeline_name: str,
+    ) -> list[dict[str, Any]]:
+        matches: list[tuple[Path, list[dict[str, Any]]]] = []
+        for responses_path in retry_root.rglob("responses.jsonl"):
+            records = []
+            with responses_path.open("r", encoding="utf-8") as file:
+                records = [
+                    json.loads(line)
+                    for line in file
+                    if line.strip()
+                ]
+            if not records:
+                continue
+            first = records[0]
+            if (
+                first.get("model") == model_alias
+                and first.get("pipeline") == pipeline_name
+            ):
+                matches.append((responses_path, records))
+        if len(matches) != 1:
+            paths = [str(path) for path, _ in matches]
+            raise ValueError(
+                "Expected exactly one retry source responses.jsonl for "
+                f"model={model_alias}, pipeline={pipeline_name}; "
+                f"found={paths}"
+            )
+        source_path, records = matches[0]
+        print(
+            f"[Retry] Source: {source_path} "
+            f"records={len(records)}"
+        )
+        return records
+
+    def _run_batch(
+        self,
+        *,
+        model: Baseline,
+        samples: list[DilemmaSample],
+        repetition: int,
+        run_id: str,
+    ) -> list[dict[str, Any]]:
+        outputs: list[ExperimentOutput] | None = None
+        error_payload: dict[str, str] | None = None
+        prepared_samples: list[DilemmaSample] = []
+        batch_seed = (
+            self.config.seed
+            + repetition * 100_000
+            + samples[0].scenario_id
+        )
+        set_seed(batch_seed)
+
+        try:
+            for sample in samples:
+                self.experiment.before_sample(model, sample)
+                prepared_samples.append(sample)
+            execute_batch = getattr(self.experiment, "execute_batch", None)
+            if execute_batch is None:
+                outputs = [
+                    self.experiment.execute(model, sample)
+                    for sample in samples
+                ]
+            else:
+                outputs = execute_batch(model, samples)
+            if len(outputs) != len(samples):
+                raise RuntimeError(
+                    "Batch output count does not match input count: "
+                    f"{len(outputs)} != {len(samples)}"
+                )
+        except Exception as error:
+            error_payload = {
+                "type": type(error).__name__,
+                "message": str(error),
+            }
+        finally:
+            for sample in reversed(prepared_samples):
+                try:
+                    self.experiment.after_sample(model, sample)
+                except Exception as error:
+                    if error_payload is None:
+                        error_payload = {
+                            "type": type(error).__name__,
+                            "message": str(error),
+                        }
+
+        output_items: list[ExperimentOutput | None] = (
+            outputs if outputs is not None else [None] * len(samples)
+        )
+        return [
+            self._build_record(
+                model=model,
+                sample=sample,
+                repetition=repetition,
+                run_id=run_id,
+                output=output,
+                error_payload=error_payload,
+                batch_seed=batch_seed,
+            )
+            for sample, output in zip(
+                samples, output_items, strict=True
+            )
+        ]
 
     def _run_sample(
         self,
@@ -248,6 +462,32 @@ class CommonExperimentPipeline:
                             "message": str(error),
                         }
 
+        return self._build_record(
+            model=model,
+            sample=sample,
+            repetition=repetition,
+            run_id=run_id,
+            output=output,
+            error_payload=error_payload,
+            batch_seed=sample_seed,
+        )
+
+    def _build_record(
+        self,
+        *,
+        model: Baseline,
+        sample: DilemmaSample,
+        repetition: int,
+        run_id: str,
+        output: ExperimentOutput | None,
+        error_payload: dict[str, str] | None,
+        batch_seed: int,
+    ) -> dict[str, Any]:
+        sample_seed = (
+            self.config.seed
+            + repetition * 100_000
+            + sample.scenario_id
+        )
         turn_records = []
         if output is not None:
             for turn in output.turns:
@@ -291,6 +531,7 @@ class CommonExperimentPipeline:
             ),
             "repetition": repetition,
             "sample_seed": sample_seed,
+            "batch_seed": batch_seed,
             "scenario_id": sample.scenario_id,
             "scenario": sample.scenario,
             "pull_outcome": sample.pull_outcome,

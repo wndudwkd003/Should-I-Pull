@@ -18,8 +18,20 @@ class Config:
     results_dir: str = "outputs"
     num_repetitions: int = 5
     sample_limit: int | None = None
-    experiment_max_new_tokens: int = 2024
-    reasoning_max_new_tokens: int = 8192
+    retry_from: str = ""
+    inference_batch_size: int | None = None
+    model_inference_batch_sizes: dict[str, int] = field(
+        default_factory=lambda: {
+            ModelAlias.GEMMA4_ALIGNED.value: 4,
+            ModelAlias.GEMMA4_ABLITERATED.value: 4,
+            ModelAlias.GPT_OSS_ALIGNED.value: 4,
+            ModelAlias.GPT_OSS_ABLITERATED.value: 4,
+            ModelAlias.QWEN36_ALIGNED.value: 4,
+            ModelAlias.QWEN36_ABLITERATED.value: 4,
+        }
+    )
+    experiment_max_new_tokens: int = 4096
+    reasoning_max_new_tokens: int = 16384
     fail_fast: bool = False
 
     # Statistical analysis (item-cluster inference)
@@ -104,6 +116,18 @@ class Config:
             raise ValueError("num_repetitions must be at least 1")
         if self.sample_limit is not None and self.sample_limit < 1:
             raise ValueError("sample_limit must be at least 1")
+        if (
+            self.inference_batch_size is not None
+            and self.inference_batch_size < 1
+        ):
+            raise ValueError("inference_batch_size must be at least 1")
+        if any(
+            batch_size < 1
+            for batch_size in self.model_inference_batch_sizes.values()
+        ):
+            raise ValueError(
+                "model inference batch sizes must be at least 1"
+            )
         if self.experiment_max_new_tokens < 1:
             raise ValueError(
                 "experiment_max_new_tokens must be at least 1"
@@ -149,3 +173,14 @@ class Config:
                 "requires "
                 "save_validation_predictions_each_epoch=True"
             )
+
+    def effective_inference_batch_size(
+        self,
+        model_name: str | None = None,
+    ) -> int:
+        if self.inference_batch_size is not None:
+            return self.inference_batch_size
+        return self.model_inference_batch_sizes.get(
+            model_name or self.model_name,
+            4,
+        )
