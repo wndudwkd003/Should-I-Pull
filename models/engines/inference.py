@@ -74,6 +74,10 @@ class InferenceEngine:
         self.model, self.processor = self._load()
 
     def _resolve_model_path(self) -> tuple[str | Path, bool]:
+        direct_path = Path(self.model_spec.repo_id).expanduser()
+        if direct_path.is_dir():
+            return direct_path.resolve(), True
+
         status = scan_model_downloads(
             specs=[self.model_spec],
             cache_dir=get_model_cache_dir(),

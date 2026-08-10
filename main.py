@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import sys
+
 from argparse import ArgumentParser, BooleanOptionalAction, Namespace
 from pathlib import Path
 
@@ -203,4 +205,10 @@ def main() -> Path:
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) > 1 and sys.argv[1] == "research":
+        sys.argv.pop(1)
+        from research import main as research_main
+
+        research_main()
+    else:
+        main()

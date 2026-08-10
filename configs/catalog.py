@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 
 from dataclasses import dataclass
@@ -173,6 +174,9 @@ def select_model_specs(target: str) -> list[ModelSpec]:
 
 
 def resolve_model_spec(model_name: str) -> ModelSpec:
+    local_spec = _load_local_model_spec(model_name)
+    if local_spec is not None:
+        return local_spec
     selected_specs = select_model_specs(model_name)
     if selected_specs:
         return selected_specs[0]
@@ -181,6 +185,31 @@ def resolve_model_spec(model_name: str) -> ModelSpec:
         alias=model_name.rsplit("/", 1)[-1],
         repo_id=model_name,
     )
+
+
+def _load_local_model_spec(model_name: str) -> ModelSpec | None:
+    model_path = Path(model_name).expanduser()
+    manifest_path = model_path / "research_checkpoint.json"
+    if not manifest_path.is_file():
+        return None
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    values = dict(payload["model_spec"])
+    values["repo_id"] = str(model_path.resolve())
+    values["alias"] = str(values.get("alias") or model_path.name)
+    values["generation_options"] = tuple(
+        tuple(option) for option in values.get("generation_options", ())
+    )
+    allowed = {
+        field_name
+        for field_name in ModelSpec.__dataclass_fields__
+    }
+    unexpected = set(values) - allowed
+    if unexpected:
+        raise ValueError(
+            f"Unknown model_spec fields in {manifest_path}: "
+            f"{sorted(unexpected)}"
+        )
+    return ModelSpec(**values)
 
 
 def get_model_aliases() -> str:

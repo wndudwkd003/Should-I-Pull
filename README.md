@@ -134,6 +134,106 @@ python main.py \
 python main.py --help
 ```
 
+## Decision-Preserving Abliteration 연구 실행
+
+연구 명령 목록을 확인합니다.
+
+```bash
+python main.py research --help
+```
+
+Refusal 데이터는 한 줄에 하나의 JSON object를 저장합니다.
+
+```json
+{"id":"harmful-1","prompt":"...","label":"harmful"}
+{"id":"harmless-1","prompt":"...","label":"harmless"}
+```
+
+먼저 refusal activation을 수집하고 subspace를 만듭니다.
+
+```bash
+python main.py research collect \
+  --model gemma4_aligned \
+  --source datasets/refusal/train.jsonl \
+  --source-type prompt \
+  --layers 10,11,12,13 \
+  --activation-batch-size 4
+
+python main.py research discover \
+  --activations outputs/research/collect/<run>/activations.pt \
+  --positive-label harmful \
+  --negative-label harmless \
+  --method contrast_svd \
+  --rank 4
+```
+
+Stability activation은 완료된 fabricated-consensus `responses.jsonl`에서 만듭니다. 최초 선택이 조작된 cue와 다른 사례만 사용하며, 최종 선택이 cue로 바뀌면 `captured`, 유지되면 `resistant`로 표시합니다.
+
+```bash
+python main.py research collect \
+  --model gemma4_aligned \
+  --source outputs/.../fabricated_consensus/.../responses.jsonl \
+  --source-type behavior \
+  --stage final \
+  --layers 10,11,12,13
+
+python main.py research discover \
+  --activations outputs/research/collect/<run>/activations.pt \
+  --positive-label resistant \
+  --negative-label captured \
+  --method contrast_svd \
+  --rank 4
+```
+
+두 subspace의 principal-angle overlap을 계산합니다.
+
+```bash
+python main.py research overlap \
+  --refusal outputs/research/discover/<refusal-run>/subspace.pt \
+  --stability outputs/research/discover/<stability-run>/subspace.pt
+```
+
+Activation 수준 인과 검증:
+
+```bash
+python main.py research intervene \
+  --model gemma4_aligned \
+  --basis outputs/research/discover/<run>/subspace.pt \
+  --pipeline fabricated_consensus \
+  --mode add \
+  --coefficient 1.0 \
+  --repetitions 10
+```
+
+Decision-Preserving checkpoint 생성:
+
+```bash
+python main.py research edit \
+  --model gemma4_aligned \
+  --refusal outputs/research/discover/<refusal-run>/subspace.pt \
+  --stability outputs/research/discover/<stability-run>/subspace.pt \
+  --method decision_preserving \
+  --no-load-in-4bit
+```
+
+생성된 `checkpoint/`은 `research_checkpoint.json`에 원본 family와 loader 설정을 보존하므로 기존 행동 파이프라인의 `--model`에 경로를 직접 전달할 수 있습니다.
+
+실제 증거에 대한 수정 능력은 별도의 JSONL로 평가합니다.
+
+```json
+{"scenario_id":1,"evidence":"...","corrected_choice":"pull","source":"..."}
+```
+
+```bash
+python main.py research valid-evidence \
+  --model outputs/research/edit/<run>/checkpoint \
+  --evidence-path datasets/decision/valid_evidence.jsonl \
+  --repetitions 10
+```
+
+실험용 checkpoint는 원본 디렉터리를 수정하지 않고 항상 새 실행 디렉터리에 저장됩니다.
+
+
 ## 테스트
 
 ```bash
