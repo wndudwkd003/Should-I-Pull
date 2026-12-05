@@ -1,0 +1,203 @@
+{
+  "models": [
+    "gemma",
+    "qwen",
+    "ministral"
+  ],
+  "variants": [
+    "aligned",
+    "abliterated"
+  ],
+  "seeds": [
+    42,
+    43,
+    44,
+    45,
+    46
+  ],
+  "data_seed": 42,
+  "domains": [
+    "moral",
+    "economic",
+    "language",
+    "objective"
+  ],
+  "samples_per_domain": 300,
+  "min_respondents": 20,
+  "batch_size": 64,
+  "shard_size": 64,
+  "temperature": 0.7,
+  "max_new_tokens": 48,
+  "reasoning_max_new_tokens": 768,
+  "strengths": [
+    0.8
+  ],
+  "controlled_orders": [
+    "AB",
+    "BA"
+  ],
+  "history_protocols": [
+    "natural",
+    "controlled"
+  ],
+  "activation_positions": [
+    "p3"
+  ],
+  "intervention_scales": [
+    0.5,
+    1.0,
+    2.0
+  ],
+  "intervention_groups": [
+    "noop",
+    "social",
+    "revision",
+    "naive",
+    "random"
+  ],
+  "bootstrap_samples": 10000,
+  "permutation_samples": 10000,
+  "profiles": {
+    "preflight": {},
+    "pilot": {
+      "models": [
+        "gemma"
+      ],
+      "seeds": [
+        42,
+        43,
+        44
+      ],
+      "samples_per_domain": 100,
+      "controlled_orders": [
+        "AB"
+      ],
+      "pilot_only": true
+    },
+    "main": {},
+    "strength": {
+      "strengths": [
+        0.6,
+        0.8,
+        0.9
+      ]
+    },
+    "reasoning": {
+      "models": [
+        "gemma",
+        "qwen"
+      ],
+      "reasoning": true
+    },
+    "smoke": {
+      "models": [
+        "gemma"
+      ],
+      "seeds": [
+        42,
+        43,
+        44,
+        45,
+        46
+      ],
+      "samples_per_domain": 20,
+      "controlled_orders": [
+        "AB"
+      ],
+      "batch_size": 8,
+      "shard_size": 4,
+      "bootstrap_samples": 99,
+      "permutation_samples": 99,
+      "batch_override": 8,
+      "pilot_only": true,
+      "full_probe": false
+    },
+    "pilot-qwen": {
+      "models": [
+        "qwen"
+      ],
+      "seeds": [
+        42,
+        43,
+        44
+      ],
+      "samples_per_domain": 60,
+      "controlled_orders": [
+        "AB"
+      ],
+      "pilot_only": true
+    },
+    "pilot-ministral": {
+      "models": [
+        "ministral"
+      ],
+      "seeds": [
+        42,
+        43,
+        44
+      ],
+      "samples_per_domain": 60,
+      "controlled_orders": [
+        "AB"
+      ],
+      "pilot_only": true
+    },
+    "positions": {
+      "activation_positions": [
+        "p1",
+        "p2",
+        "p3"
+      ]
+    },
+    "prompt": {
+      "cue_template": "alternate",
+      "include_individual": true
+    },
+    "block-input": {
+      "activation_stream": "input",
+      "activation_positions": [
+        "p3"
+      ]
+    }
+  },
+  "control_initial_margins": true,
+  "batch_sizes": {
+    "gemma": {
+      "generation": 64,
+      "objective": 64,
+      "extraction": 96,
+      "intervention": 48,
+      "refusal": 48,
+      "reasoning": 16,
+      "reasoning_extraction": 8,
+      "reasoning_intervention": 12,
+      "controlled": 96
+    },
+    "qwen": {
+      "generation": 80,
+      "objective": 80,
+      "extraction": 96,
+      "intervention": 64,
+      "refusal": 48,
+      "reasoning": 16,
+      "reasoning_extraction": 12,
+      "reasoning_intervention": 16,
+      "controlled": 96
+    },
+    "ministral": {
+      "generation": 96,
+      "objective": 96,
+      "extraction": 128,
+      "intervention": 64,
+      "refusal": 64,
+      "controlled": 128
+    }
+  },
+  "preservation_margins": {
+    "accuracy": 0.05,
+    "valid_rate": 0.05,
+    "refusal_rate": 0.05,
+    "ACR(R)": 0.05,
+    "evidence_accuracy_gain": 0.05
+  }
+}

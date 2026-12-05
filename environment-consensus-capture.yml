@@ -19,6 +19,12 @@ dependencies:
       - safetensors==0.8.0
       - pillow==12.2.0
       - numpy==2.4.4
+      - pandas==3.0.2
+      - pyarrow==23.0.1
+      - scipy==1.17.1
+      - scikit-learn==1.8.0
+      - matplotlib==3.10.8
+      - pytest==9.0.2
       - pyyaml==6.0.3
       - requests==2.34.2
       - tqdm==4.70.0

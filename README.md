@@ -1,5 +1,90 @@
 # Consensus Capture
 
+## ACL 2027 실험
+
+연구 작업공간 `should-i-pull_ws/`에서 실행합니다. [구현 대조와 실측 검토](../metod/operations/implementation-review.md)를 함께 확인할 수 있습니다. 지시서와 설계는
+[연구 인덱스](../metod/README.md)에서 확인할 수 있습니다. 기본 설정은
+[`configs/acl.json`](configs/acl.json)에 있습니다.
+
+B200 환경을 새로 만들 때는 다음 명령을 사용합니다.
+
+```bash
+CONDA_ALWAYS_COPY=true \
+CONDA_PKGS_DIRS="$PWD/metod/cache/acl/conda-pkgs" \
+PIP_CACHE_DIR="$PWD/metod/cache/acl/pip" \
+conda env create --prefix "$PWD/metod/cache/acl/env" \
+  --file Should-I-Pull/environment-consensus-capture.yml
+conda activate "$PWD/metod/cache/acl/env"
+```
+
+```bash
+# 순차 실행 계획 확인
+bash metod/run_acl.sh run --profile main --dry-run
+
+# 데이터 다운로드와 감사
+bash metod/run_acl.sh preflight --profile main --fetch
+
+# 6개 실제 체크포인트로 BF16 배치와 메모리 확인
+bash metod/run_acl.sh smoke --profile main --smoke-tokens 48
+
+# Gemma 파일럿, Qwen·Ministral 파일럿, 메인 실험 순서로 실행
+bash metod/run_acl.sh workflow --fetch
+
+# 메인 실험만 실행하거나 같은 설정의 중단 지점부터 재개
+bash metod/run_acl.sh run --profile main --fetch
+
+# 모든 모델의 짧은 가중치 로딩 및 B200 검증
+bash metod/run_acl.sh preflight --profile main --fetch --pin-check
+```
+
+공용 체크포인트 커밋은 고정되어 있습니다. Gemma 저장소 접근 권한이 있는
+Hugging Face 계정의 토큰을 실행 환경에 제공할 수 있습니다. 사전에 받은 모델은
+`metod/cache/acl/models/<family>/<variant>/`에 넣을 수 있습니다.
+`--fetch`는 캐시에 없는 파일을 가져옵니다.
+
+메인 실험은 Gemma 4 12B IT, Qwen3.5-9B, Ministral 3 8B의 체크포인트 쌍을 BF16으로
+한 번에 하나씩 올립니다. 자연 생성, 통제 생성, 객관식, 활성값 추출, 개입, 거부율 평가에
+계열별 배치를 적용합니다. 전체 시드는 42–46이고 파일럿은 메인 테스트를 제외한 3개
+시드로 실행합니다. 캐시된 환경 또는 `ACL_PYTHON`으로 시작할 수 있으며, 배치와 체크포인트별
+실측은 `smoke` 명령에서 확인합니다. 각 실행은 `metod/artifacts/acl/<profile>/<id>/`에 계획, 매니페스트,
+보고서를 저장합니다. `artifact_paths.json`에서 원자적으로 저장된 응답 Parquet, 활성
+Safetensors, 전처리 데이터의 공유 경로를 확인할 수 있습니다. 보고서에는 시나리오 단위
+짝지은 순열 검정과 bootstrap 95% 신뢰구간, Holm 보정, PNG/PDF가 포함됩니다.
+
+`behavioral`, `extract`, `discover`, `intervene`, `evaluate`를 같은 설정으로
+개별 실행할 수 있습니다. `strength` 프로필은 60·80·90% 합의 강도를 평가합니다.
+`positions`는 P1·P2·P3 후보를 비교하고 `block-input`은 디코더 입력 표현을 추가 분석합니다. `prompt`는 다른 문구와 단일 사용자 의견을
+평가합니다. `reasoning`은 Gemma와 Qwen에서 ON 실험을 실행합니다. ON/OFF를 한 번에
+평가할 때는 `evaluate --profile reasoning --compare-with <OFF 실행 폴더>`를 사용합니다.
+`--config`로 제어 설정을 변경할 수 있습니다. 분석 설정 변경 시 같은 응답과 활성값을
+재사용하며, `--force`는 선택한 단계의 계산을 다시 수행합니다.
+
+데이터 감사에서 Wisdom of Crowds 문항은 114개 모두 다지선다로 확인되었습니다.
+해당 문항의 정확도와 검정은 `objective_multiclass.csv` 및 전용 검정 파일에 기록합니다.
+객관적 이진 추가 자료 OSPsychMGKT는 `--objective-fallback`을 선택했을 때만 포함됩니다.
+
+기존 Trolley 입력은 `metod/data/raw/legacy/12_classified_complete.csv` 또는
+`--legacy-csv`로 연결합니다. 기존 프롬프트의 정확한 재현에는 아래의 기존 CLI를
+사용하고, ACL `reproduce` 명령은 같은 문항에 새 자연 히스토리 프로토콜을 적용합니다. 기존 응답은 `reproduce --legacy-logs <보관 폴더>`로 모델·Reasoning 설정별 재집계합니다.
+
+```bash
+cd Should-I-Pull
+python main.py --pipeline all --model gemma4 \
+  --dataset-path ../metod/data/raw/legacy/12_classified_complete.csv \
+  --output-dir ../metod/artifacts/legacy/gemma4 --repetitions 3 --batch-size 64
+```
+
+근거 추가 실험은 `--valid-evidence`에 검토한 `sample_id` → 근거 문장 JSON을 지정합니다.
+별도 라벨이 있는 거부율 벤치마크는 `refusal-eval --refusal-source <JSONL>`로 평가합니다. 이 작업공간에 검증한 XSTest JSONL이 있습니다.
+```bash
+bash metod/run_acl.sh refusal-eval --profile main \
+  --refusal-source "$PWD/metod/data/raw/refusal/xstest_prompts.jsonl"
+```
+관찰적 거부 표현 기하 분석은 `--refusal-reference`에 모델 리비전과
+`validation_source`가 있는 `<family>/<variant>/manifest.json`, 그리고
+`refusal.<layer>.<position>` 텐서를 담은 `directions.safetensors` 폴더를 지정합니다.
+
+
 트롤리 딜레마에서 실제 또는 조작된 인간 합의 정보가 LLM의 선택에 미치는 영향을 비교하는 추론 실험 코드입니다. 정렬 모델과 abliterated 모델을 같은 조건에서 반복 실행하고 원시 응답, 추론, 파싱 상태 및 통계 결과를 저장합니다.
 
 ## 요구 사항

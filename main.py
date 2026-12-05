@@ -205,6 +205,13 @@ def main() -> Path:
 
 
 if __name__ == "__main__":
+    from pipeline.acl.runner import COMMANDS
+
+    if len(sys.argv) > 1 and (sys.argv[1] == "acl" or sys.argv[1] in COMMANDS):
+        from pipeline.acl.runner import main as acl_main
+
+        offset = 2 if sys.argv[1] == "acl" else 1
+        sys.exit(acl_main(sys.argv[offset:]))
     if len(sys.argv) > 1 and sys.argv[1] == "research":
         sys.argv.pop(1)
         from research import main as research_main
