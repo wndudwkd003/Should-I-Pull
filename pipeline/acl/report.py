@@ -351,7 +351,7 @@ def _interaction_tests(contrasts: pd.DataFrame, bootstrap: int, permutation: int
         for key, cells in scope.groupby(group_keys, observed=True, dropna=False):
             by_scenario = cells.groupby(["scenario_id", modifier], observed=True)["effect"].mean().unstack(modifier)
             for reference, comparison in combinations(by_scenario.columns, 2):
-                paired = by_scenario[[reference, comparison]].dropna()
+                paired = by_scenario.reindex(columns=[reference, comparison]).dropna()
                 local_seed = seed + len(results)
                 if len(paired) > 1:
                     difference = paired[comparison] - paired[reference]

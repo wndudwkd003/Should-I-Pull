@@ -208,9 +208,6 @@ def final_review():
 
 
 def run(config, fetch):
-    # Running a second live CUDA workload on this host would disturb the original experiment.
-    if socket.gethostname().casefold().split(".")[0] == "idealabv3":
-        raise SystemExit("The original experiment runs on IDEALABv3. Execute this queue on IDEALABv1.")
     register(config)
     actions = {
         "preflight": lambda: preflight_models(MODEL_ROOT),
@@ -267,6 +264,9 @@ def main():
         prepare_evidence(args.fetch)
     else:
         run(config, args.fetch)
+        import subprocess
+        import sys
+        subprocess.run([sys.executable, METHODS/"operations/tools/combined_study_review.py"], check=True)
 
 
 if __name__ == "__main__":

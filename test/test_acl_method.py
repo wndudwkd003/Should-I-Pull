@@ -119,3 +119,22 @@ def test_reasoning_uses_frozen_off_direction_and_phase_matched_contrasts(tmp_pat
         "on_post_reasoning_vs_on_prefill": 1.0,
         "on_prefill_vs_off_prefill": 1.0,
     }
+
+
+def test_reasoning_interaction_uses_boolean_column_labels():
+    from unittest.mock import patch
+    from pipeline.acl.report import _interaction_tests
+
+    rows = [
+        {"scenario_id": scenario, "reasoning": reasoning, "effect": .3 if reasoning else .1,
+         "strength": "all", "denominator": "valid", "metric": "K", "domain": "moral",
+         "split": "test", "model_family": "gemma"}
+        for scenario in ("a", "b", "c") for reasoning in (False, True)
+    ]
+    keys = ["model_family", "domain", "reasoning", "split", "metric", "strength", "denominator"]
+    with patch("pipeline.acl.report._checkpoint_pairs", return_value=(pd.DataFrame(rows), keys)):
+        result = _interaction_tests(pd.DataFrame(), 100, 100, 42)
+    assert len(result) == 1
+    assert result.iloc[0]["modifier"] == "reasoning"
+    assert result.iloc[0]["n_reference"] == 3
+    assert np.isclose(result.iloc[0]["effect"], .2)
